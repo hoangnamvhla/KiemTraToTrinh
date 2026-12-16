@@ -72,10 +72,15 @@ public static class MauToTrinhInfo
             t.Contains("thanh ly tai san") || t.Contains("can tru no") ? 4 :
             t.Contains("sua doi") && t.Contains("toa") ? 3 :
             t.Contains("vu viec") ? 2 :
-            t.Contains("bien phap xu ly no") || t.Contains("khoi kien") || t.Contains("thu giu") ||
+            // BM-QTXLN.01: V/v thường có KHỞI KIỆN, TỐ TỤNG, THI HÀNH ÁN, BÁN TÀI SẢN, THU GIỮ…
+            t.Contains("bien phap xu ly no") || t.Contains("khoi kien") || t.Contains("to tung") ||
+            t.Contains("thi hanh an") || t.Contains("ban tai san") || t.Contains("thu giu") ||
             t.Contains("ban dau gia") || t.Contains("ban no") || t.Contains("vamc") ? 1 : 0;
         return (MauToTrinhId)so;
     }
+
+    /// <summary>Bỏ dấu tiếng Việt (dùng chung khi nhận diện từ khóa V/v).</summary>
+    public static string BoDauPublic(string text) => BoDau(text);
 
     private static string BoDau(string text)
     {

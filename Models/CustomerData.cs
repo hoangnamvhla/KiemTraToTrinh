@@ -9,12 +9,18 @@
     // Thông tin chung
     public string MaKH { get; set; } = "";
     public string TenKH { get; set; } = "";
+    /// <summary>Giới tính từ GENDER_CDE (file Khách hàng): M/F, NAM/NU… — dùng để ghi Ông/Bà.</summary>
+    public string GioiTinh { get; set; } = "";
     public string CCCD_MST { get; set; } = "";
     public string NamSinh_ThanhLap { get; set; } = "";
     public string DiaChi { get; set; } = "";
     public string VoChong_DDPL { get; set; } = "";
-    /// <summary>Tên vợ/chồng từ cột TEN NGUOI LIEN QUAN (MOI QUAN HE = VO CHONG) file Khoản nợ.</summary>
+    /// <summary>Tên vợ/chồng / người liên quan (đã merge).</summary>
     public string VoChong_Ten { get; set; } = "";
+    /// <summary>Mã KH của vợ/chồng / người liên quan (đã merge).</summary>
+    public string VoChong_MaKH { get; set; } = "";
+    /// <summary>Giới tính người liên quan (đã merge).</summary>
+    public string VoChong_GioiTinh { get; set; } = "";
     public string NganhNghe { get; set; } = "";
 
     // Thông tin chung tờ trình

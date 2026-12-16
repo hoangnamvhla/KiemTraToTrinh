@@ -37,8 +37,12 @@ public partial class WordService
             if (IsMau01(body))
             {
                 var c01 = ExtractMau01(body, commonInfo);
-                if (c01 != null) result.Add(c01);
-                return result;
+                if (c01 != null)
+                {
+                    result.Add(c01);
+                    return result;
+                }
+                // V/v khớp từ khóa mẫu 01 nhưng không có bảng giới thiệu → đọc theo luồng chung
             }
 
             var vvMatches = Regex.Matches(fullText, @"\(V/v:.*?\)", RegexOptions.IgnoreCase);

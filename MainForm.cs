@@ -547,7 +547,7 @@ namespace KiemTraToTrinh
             tableLayout.Controls.Add(dtpNgayDuNo, 4, 2);
             tableLayout.SetColumnSpan(dtpNgayDuNo, 2);
 
-            // Row 4 — Mã KH vợ/chồng (mẫu 05, 06): lấy thêm thẻ tín dụng của vợ/chồng / người đồng trả nợ
+            // Row 4 — Mã người liên quan (mẫu 01, 02, 05, 06, 07): lấy thêm thẻ tín dụng của người liên quan
             var lblMaKHVC = new Label { Text = "Mã người liên quan:", Anchor = AnchorStyles.Left, AutoSize = true };
             var txtMaKHVC = new TextBox { Name = "txtMaKHVC", Dock = DockStyle.Fill, Margin = new Padding(2) };
             tableLayout.Controls.Add(lblMaKHVC, 0, 3);
@@ -930,13 +930,96 @@ namespace KiemTraToTrinh
         {
             MergeRelatedCards(customer, spouse);
 
-            var parts = new[] { spouse.TenKH, spouse.NamSinh_ThanhLap }
+            if (!string.IsNullOrWhiteSpace(spouse.TenKH))
+                customer.VoChong_Ten = spouse.TenKH.Trim();
+            customer.VoChong_MaKH = spouse.MaKH ?? "";
+            customer.VoChong_GioiTinh = spouse.GioiTinh ?? "";
+            // Format cũ mẫu 05/06: Tên – Năm sinh – Mã khách hàng: …
+            var tenVC = WordGenerator.ToTitleCaseVi(spouse.TenKH);
+            var parts = new[] { tenVC, spouse.NamSinh_ThanhLap }
                 .Where(p => !string.IsNullOrWhiteSpace(p));
-            customer.VoChong_DDPL = $"{string.Join(" – ", parts)} – Mã khách hàng: {spouse.MaKH}".TrimStart(' ', '–');
+            var maPart = string.IsNullOrWhiteSpace(spouse.MaKH) ? "" : $"Mã khách hàng: {spouse.MaKH}";
+            customer.VoChong_DDPL = string.Join(" – ", parts.Concat(string.IsNullOrEmpty(maPart) ? Array.Empty<string>() : new[] { maPart }));
         }
 
+        /// <summary>Mẫu 01/02/05/06/07: hiện ô Mã người liên quan để cộng thẻ tín dụng của họ vào tờ trình.</summary>
         private static bool HasVoChongInput(string? templateName) =>
-            templateName != null && (templateName.Contains("QTXLN.02") || templateName.Contains("QTXLN.05") || templateName.Contains("QTXLN.06"));
+            templateName != null && (templateName.Contains("QTXLN.01") || templateName.Contains("QTXLN.02")
+                || templateName.Contains("QTXLN.05") || templateName.Contains("QTXLN.06")
+                || templateName.Contains("QTXLN.07"));
+
+        /// <summary>
+        /// Mẫu 06: KH chính + NLQ đều cá nhân. Mẫu 07: KH chính DN, NLQ (nếu có) cá nhân.
+        /// </summary>
+        private static bool KiemTraLoaiKhTheoMau(
+            MauToTrinhId mau, CustomerData khChinh, string maNLQ, CustomerData? nlq)
+        {
+            if (mau is not (MauToTrinhId.Mau06 or MauToTrinhId.Mau07))
+                return true;
+
+            static bool LaDn(CustomerData c) =>
+                c.LoaiKH == "DoanhNghiep" || ExcelService.DetectLoaiKH("", c.TenKH) == "DoanhNghiep";
+
+            static string MoTa(CustomerData c) =>
+                $"{c.TenKH} (mã {c.MaKH}) — {(LaDn(c) ? "doanh nghiệp" : "cá nhân")}";
+
+            if (mau == MauToTrinhId.Mau06)
+            {
+                if (LaDn(khChinh))
+                {
+                    MessageBox.Show(
+                        $"Mẫu 06 dành cho khách hàng cá nhân.\nMã KH chính đang là doanh nghiệp:\n{MoTa(khChinh)}\n\nVui lòng chọn mẫu 07 hoặc nhập đúng mã KH cá nhân.",
+                        "Sai loại khách hàng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(maNLQ))
+                {
+                    if (nlq == null)
+                    {
+                        MessageBox.Show(
+                            $"Không tìm thấy mã người liên quan {maNLQ} trong file Khoản nợ để kiểm tra loại KH.",
+                            "Sai mã người liên quan", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                    if (LaDn(nlq))
+                    {
+                        MessageBox.Show(
+                            $"Mẫu 06: mã người liên quan phải là cá nhân.\nĐang là doanh nghiệp:\n{MoTa(nlq)}",
+                            "Sai loại khách hàng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                }
+            }
+            else // Mau07
+            {
+                if (!LaDn(khChinh))
+                {
+                    MessageBox.Show(
+                        $"Mẫu 07 dành cho khách hàng doanh nghiệp.\nMã KH chính đang là cá nhân:\n{MoTa(khChinh)}\n\nVui lòng chọn mẫu 06 hoặc nhập đúng mã KH doanh nghiệp.",
+                        "Sai loại khách hàng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(maNLQ))
+                {
+                    if (nlq == null)
+                    {
+                        MessageBox.Show(
+                            $"Không tìm thấy mã người liên quan {maNLQ} trong file Khoản nợ để kiểm tra loại KH.",
+                            "Sai mã người liên quan", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                    if (LaDn(nlq))
+                    {
+                        MessageBox.Show(
+                            $"Mẫu 07: mã người liên quan phải là cá nhân.\nĐang là doanh nghiệp:\n{MoTa(nlq)}",
+                            "Sai loại khách hàng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
 
         private async void BtnCreate_Click(object? sender, EventArgs e)
         {
@@ -957,7 +1040,6 @@ namespace KiemTraToTrinh
             var maKHVC = HasVoChongInput(cboTemplate?.SelectedItem?.ToString())
                 ? txtMaKHVC?.Text.Trim() ?? ""
                 : "";
-            if (maKHVC.Equals(maKH, StringComparison.OrdinalIgnoreCase)) maKHVC = "";
 
             if (string.IsNullOrEmpty(khoanNoFile))
             {
@@ -968,6 +1050,14 @@ namespace KiemTraToTrinh
             if (string.IsNullOrEmpty(maKH))
             {
                 MessageBox.Show("Vui lòng nhập mã khách hàng!");
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(maKHVC) && maKHVC.Equals(maKH, StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(
+                    "Mã KH chính và Mã người liên quan phải khác nhau.\nVui lòng kiểm tra lại.",
+                    "Trùng mã khách hàng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -997,7 +1087,6 @@ namespace KiemTraToTrinh
                     return;
                 }
 
-                customer.LoaiKH = templateName.Contains("07") ? "DoanhNghiep" : "CaNhan";
                 customer.LoaiToTrinh = templateName;
 
                 // Bước 2: Đọc file Khách hàng (chỉ mã KH)
@@ -1007,27 +1096,24 @@ namespace KiemTraToTrinh
                     await Task.Run(() => _excelService.ReadCustomerInfo(khFile, excelData, maKHSet));
                 }
 
-                if (!string.IsNullOrEmpty(maKHVC))
+                // Bổ sung nhận diện CN/DN theo tên nếu chưa có từ LHDN
+                foreach (var c in excelData)
                 {
-                    var spouse = excelData.FirstOrDefault(c => c.MaKH.Equals(maKHVC, StringComparison.OrdinalIgnoreCase));
-                    if (spouse == null)
-                        MessageBox.Show($"Không tìm thấy dư nợ của mã KH vợ/chồng {maKHVC} trong file Khoản nợ.\nTờ trình sẽ không có thẻ tín dụng của vợ/chồng.",
-                            "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    else
-                        MergeVoChong(customer, spouse);
+                    if (c.LoaiKH != "DoanhNghiep")
+                        c.LoaiKH = ExcelService.DetectLoaiKH("", c.TenKH);
                 }
 
-                var tenKH = SanitizeFileName(customer.TenKH);
-                if (string.IsNullOrEmpty(tenKH)) tenKH = maKH;
-                var saveDialog = new SaveFileDialog
-                {
-                    Filter = "Word|*.docx",
-                    FileName = $"{templateName}_{tenKH}.docx"
-                };
-                if (saveDialog.ShowDialog() != DialogResult.OK)
+                // Mẫu 06/07: kiểm tra loại KH chính + người liên quan khớp mẫu
+                var mauId = MauToTrinhInfo.TuTenFile(templateName);
+                var spousePreview = string.IsNullOrEmpty(maKHVC)
+                    ? null
+                    : excelData.FirstOrDefault(c => c.MaKH.Equals(maKHVC, StringComparison.OrdinalIgnoreCase));
+                if (!KiemTraLoaiKhTheoMau(mauId, customer, maKHVC, spousePreview))
                     return;
 
-                // Bước 3: Đọc file TSBD + HDVAY (chỉ mã KH)
+                customer.LoaiKH = mauId == MauToTrinhId.Mau07 ? "DoanhNghiep" : "CaNhan";
+
+                // Bước 3: Đọc file TSBD + HDVAY (cả mã KH chính và người liên quan — ưu tiên tên có dấu từ cột Chủ TS)
                 UpdateProgress(++currentStep, totalSteps, "Đang đọc file TSĐB...");
                 var hdvayData = new List<HDVayTSBD>();
                 if (tsbdFiles != null)
@@ -1036,16 +1122,38 @@ namespace KiemTraToTrinh
                     {
                         if (Path.GetFileName(file).ToUpper().Contains("HDVAY"))
                         {
-                            var data = _excelService.ReadHDVayTSBD(file, maKH);
+                            var data = _excelService.ReadHDVayTSBD(file, maKHSet);
                             lock (hdvayData) { hdvayData.AddRange(data); }
                         }
                         else
                         {
-                            lock (excelData) { _excelService.ReadTSBD(file, excelData, maKH); }
+                            lock (excelData) { _excelService.ReadTSBD(file, excelData, maKHSet); }
                         }
                     }));
                     await Task.WhenAll(tsbdTasks);
                 }
+
+                // Merge người liên quan sau TSĐB để dùng tên có dấu + giới tính đã cập nhật
+                if (!string.IsNullOrEmpty(maKHVC))
+                {
+                    var spouse = excelData.FirstOrDefault(c => c.MaKH.Equals(maKHVC, StringComparison.OrdinalIgnoreCase));
+                    if (spouse == null)
+                        MessageBox.Show($"Không tìm thấy dư nợ của mã người liên quan {maKHVC} trong file Khoản nợ.\nTờ trình sẽ không có thẻ tín dụng của người liên quan.",
+                            "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else
+                        MergeVoChong(customer, spouse);
+                }
+
+                // Đồng bộ Title Case với nội dung tờ trình (không dùng ALL CAPS từ Excel)
+                var tenKH = SanitizeFileName(WordGenerator.ToTitleCaseVi(customer.TenKH));
+                if (string.IsNullOrEmpty(tenKH)) tenKH = maKH;
+                var saveDialog = new SaveFileDialog
+                {
+                    Filter = "Word|*.docx",
+                    FileName = $"{templateName}_{tenKH}.docx"
+                };
+                if (saveDialog.ShowDialog() != DialogResult.OK)
+                    return;
 
                 // Bước 4: Tạo tờ trình (không mở lại file Khoản nợ — dùng cache LD)
                 UpdateProgress(++currentStep, totalSteps, "Đang tạo tờ trình...");

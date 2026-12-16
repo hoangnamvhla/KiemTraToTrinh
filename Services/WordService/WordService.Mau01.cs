@@ -8,8 +8,34 @@ namespace KiemTraToTrinh.Services;
 /// <summary>BM-QTXLN.01 — Tờ trình đề xuất biện pháp xử lý nợ: nhận diện và đọc (nội dung tự do trong bảng giới thiệu KH).</summary>
 public partial class WordService
 {
-    /// <summary>BM-QTXLN.01: bảng giới thiệu KH có "Tổng nghĩa vụ nợ" và "Tình trạng khoản nợ" (nội dung tự do trong ô).</summary>
-    private static bool IsMau01(Body body) => FindBangGioiThieu01(body) != null;
+    /// <summary>
+    /// BM-QTXLN.01: bảng giới thiệu KH có "Tổng nghĩa vụ nợ" và "Tình trạng khoản nợ",
+    /// hoặc dòng V/v chứa từ khóa KHỞI KIỆN / TỐ TỤNG / THI HÀNH ÁN / BÁN TÀI SẢN / THU GIỮ…
+    /// </summary>
+    private static bool IsMau01(Body body) =>
+        FindBangGioiThieu01(body) != null || CoTuKhoaVvMau01(body);
+
+    /// <summary>Từ khóa nhận biết mẫu 01 ngay dòng "V/v: …".</summary>
+    private static readonly string[] TuKhoaVvMau01 =
+    {
+        "khoi kien", "to tung", "thi hanh an", "ban tai san", "thu giu",
+        "ban dau gia", "bien phap xu ly no", "ban no", "vamc",
+        // Tờ trình tạo từ chương trình: "Đề xuất... đối với khách hàng …"
+        "de xuat", "doi voi khach hang"
+    };
+
+    private static bool CoTuKhoaVvMau01(Body body)
+    {
+        foreach (var para in body.Descendants<Paragraph>())
+        {
+            var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (!text.TrimStart().StartsWith("V/v", StringComparison.OrdinalIgnoreCase)) continue;
+            var t = MauToTrinhInfo.BoDauPublic(text).ToLowerInvariant();
+            return TuKhoaVvMau01.Any(k => t.Contains(k));
+        }
+        return false;
+    }
 
     private static Table? FindBangGioiThieu01(Body body) => body.Descendants<Table>().FirstOrDefault(t =>
     {
@@ -68,10 +94,7 @@ public partial class WordService
         {
             var text = string.Join(" ", lines);
             if (lower.StartsWith("tên khách hàng"))
-            {
-                c.MaKH = Regex.Match(text, @"Mã\s*(?:KH|khách hàng)\s*:?\s*(\d+)", RegexOptions.IgnoreCase).Groups[1].Value;
-                c.TenKH = Regex.Replace(text, @"\(?\s*Mã\s*(?:KH|khách hàng)\s*:?\s*\d+\s*\)?", "", RegexOptions.IgnoreCase).Trim(' ', '-', '–', ',');
-            }
+                ParseTenKhachHang01(text, c);
             else if (lower.StartsWith("địa chỉ"))
                 c.DiaChi = lines.FirstOrDefault() ?? "";
             else if (lower.StartsWith("ngành nghề"))
@@ -80,12 +103,15 @@ public partial class WordService
             {
                 foreach (var line in lines.Where(l => !l.ToLower().Contains("thẻ")))
                 {
-                    var m = Regex.Match(line, @"([\d.,]+)\s*đồng.*?(?:Hợp đồng tín dụng|HĐTD)\s*số\s*:?\s*([\w/.-]+?)\s+ngày\s*(\d{1,2}/\d{1,2}/\d{4})", RegexOptions.IgnoreCase);
-                    if (!m.Success) continue;
+                    // Tạo từ CT: "x đồng theo HĐTD số y ngày z" hoặc "x đồng ngày z"
+                    var m = Regex.Match(line,
+                        @"([\d.,]+)\s*đồng(?:\s+theo\s+(?:Hợp đồng tín dụng|HĐTD)\s*số\s*:?\s*([\w/.-]+))?(?:\s+ngày\s*(\d{1,2}/\d{1,2}/\d{4}))?",
+                        RegexOptions.IgnoreCase);
+                    if (!m.Success || string.IsNullOrEmpty(m.Groups[1].Value)) continue;
                     var loan = new LoanData
                     {
-                        SoHDTD = m.Groups[2].Value,
-                        NgayKy = NormalizeDate(m.Groups[3].Value),
+                        SoHDTD = m.Groups[2].Success ? m.Groups[2].Value : "",
+                        NgayKy = m.Groups[3].Success ? NormalizeDate(m.Groups[3].Value) : "",
                         SoTienGiaiNganText = m.Groups[1].Value,
                         SoTienGiaiNgan = ParseNumber(m.Groups[1].Value)
                     };
@@ -98,7 +124,7 @@ public partial class WordService
             {
                 var md = string.Join("; ", lines.Where(l => !l.ToLower().Contains("thẻ")).Select(Bullet).Where(s => s.Length > 0));
                 foreach (var l in c.Loans) l.MucDich = md;
-                if (c.Loans.Count == 0) c.Loans.Add(new LoanData { MucDich = md });
+                if (c.Loans.Count == 0 && md.Length > 0) c.Loans.Add(new LoanData { MucDich = md });
             }
             else if (lower.StartsWith("tổng nghĩa vụ nợ"))
             {
@@ -116,7 +142,10 @@ public partial class WordService
             {
                 var nhom = Regex.Match(text, @"nhóm\s*(?:nhóm\s*)?(\d)", RegexOptions.IgnoreCase).Groups[1].Value;
                 var soNgay = Regex.Match(text, @"quá hạn\s*:?\s*(\d+)\s*ngày", RegexOptions.IgnoreCase).Groups[1].Value;
-                var nqh = Regex.Match(text, @"NQH\s*(?:từ\s*)?(?:ngày)?\s*:?\s*(\d{1,2}/\d{1,2}/\d{4})", RegexOptions.IgnoreCase).Groups[1].Value;
+                // CT tạo: "Phát sinh NQH ngày dd/mm/yyyy" — mẫu cũ: "NQH ngày …"
+                var nqh = Regex.Match(text,
+                    @"(?:Phát sinh\s+)?NQH\s*(?:từ\s*)?(?:ngày)?\s*:?\s*(\d{1,2}/\d{1,2}/\d{4})",
+                    RegexOptions.IgnoreCase).Groups[1].Value;
                 var dprrLine = lines.FirstOrDefault(l => l.ToLower().Contains("dprr") || l.ToLower().Contains("dự phòng")) ?? "";
                 var dprr = AmountText(dprrLine);
                 foreach (var l in c.Loans)
@@ -135,6 +164,10 @@ public partial class WordService
             }
         }
 
+        // Fallback: lấy (ID: …) từ dòng V/v nếu ô Tên KH không parse được
+        if (string.IsNullOrEmpty(c.MaKH))
+            ParseTenKhachHang01(LayNoiDungVv(body), c);
+
         if (string.IsNullOrEmpty(c.MaKH)) return null;
 
         foreach (var l in c.Loans) l.NgayDuNo = ngayDuNo;
@@ -142,7 +175,61 @@ public partial class WordService
         c.LoaiKH = Regex.IsMatch(tenLower, @"công ty|cty|tnhh|cổ phần|doanh nghiệp") ? "DoanhNghiep" : "CaNhan";
         c.TSBDs = ExtractTSBDFromTables(body, c);
         EnsureCanCuFromLoans(c);
+
+        // Đồng bộ tổng thẻ từ danh sách đã parse
+        if (c.TheTinDungs.Count > 0)
+        {
+            c.TheTinDung_NoGoc = c.TheTinDungs.Sum(t => t.NoGoc);
+            c.TheTinDung_LaiPhi = c.TheTinDungs.Sum(t => t.LaiPhi);
+            c.TheTinDung_Tong = c.TheTinDungs.Sum(t => t.Tong > 0 ? t.Tong : t.NoGoc + t.LaiPhi);
+        }
         return c;
+    }
+
+    /// <summary>
+    /// Tên KH mẫu 01 (tạo từ CT): "bà A (ID: 1) và ông B (ID: 2)" hoặc dạng cũ "A – Mã KH: 1".
+    /// </summary>
+    private static void ParseTenKhachHang01(string text, CustomerData c)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        var idMatches = Regex.Matches(text, @"\(\s*ID\s*:\s*(\d+)\s*\)", RegexOptions.IgnoreCase);
+        if (idMatches.Count > 0)
+        {
+            c.MaKH = idMatches[0].Groups[1].Value;
+            var parts = Regex.Split(text, @"\s+và\s+", RegexOptions.IgnoreCase);
+            static string CleanTen(string s) =>
+                Regex.Replace(
+                    Regex.Replace(s ?? "", @"\s*\(\s*ID\s*:\s*\d+\s*\)", "", RegexOptions.IgnoreCase),
+                    @"^(ông|bà)\s+", "", RegexOptions.IgnoreCase).Trim(' ', '-', '–', ',');
+
+            c.TenKH = CleanTen(parts[0]);
+            if (parts.Length > 1)
+            {
+                c.VoChong_Ten = CleanTen(parts[1]);
+                if (idMatches.Count > 1)
+                    c.VoChong_MaKH = idMatches[1].Groups[1].Value;
+                if (!string.IsNullOrWhiteSpace(c.VoChong_Ten))
+                    c.VoChong_DDPL = c.VoChong_Ten;
+            }
+            return;
+        }
+
+        c.MaKH = Regex.Match(text, @"Mã\s*(?:KH|khách hàng)\s*:?\s*(\d+)", RegexOptions.IgnoreCase).Groups[1].Value;
+        c.TenKH = Regex.Replace(text, @"\(?\s*Mã\s*(?:KH|khách hàng)\s*:?\s*\d+\s*\)?", "", RegexOptions.IgnoreCase)
+            .Trim(' ', '-', '–', ',');
+    }
+
+    private static string LayNoiDungVv(Body body)
+    {
+        foreach (var para in body.Descendants<Paragraph>())
+        {
+            var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (!text.TrimStart().StartsWith("V/v", StringComparison.OrdinalIgnoreCase)) continue;
+            return text;
+        }
+        return "";
     }
 
     /// <summary>
@@ -171,10 +258,12 @@ public partial class WordService
             var amt = AmountText(line);
             bool isHeader = Regex.IsMatch(line, @"^\d+[.)]\s");
 
-            if (isHeader && lower.Contains("thẻ"))
+            // "2. Thẻ…", "Thẻ tín dụng của…", hoặc "- Thẻ tín dụng của ông/bà …: x đồng"
+            if ((isHeader && lower.Contains("thẻ")) ||
+                Regex.IsMatch(lower, @"^-?\s*thẻ tín dụng(\s+của|\s*:)"))
             {
                 inCard = true;
-                var name = Regex.Replace(line, @"^\d+[.)]\s*", "");
+                var name = Regex.Replace(line, @"^\d+[.)]\s*|^-\s*", "");
                 name = Regex.Replace(name, @"\s*theo\s+.*$|\s*:.*$", "", RegexOptions.IgnoreCase).Trim();
                 card = new TheTinDungData { SoHopDong = name, TongText = amt, Tong = ParseNumber(amt) };
                 c.TheTinDungs.Add(card);
@@ -192,7 +281,7 @@ public partial class WordService
                 continue;
             }
 
-            // Dạng gọn (tờ trình tạo từ chương trình): "- Dư nợ thẻ tín dụng: x đồng (nợ gốc a đồng, lãi phí b đồng)"
+            // Dạng gọn cũ: "- Dư nợ thẻ tín dụng: x đồng (nợ gốc a đồng, lãi phí b đồng)"
             if (lower.Contains("dư nợ thẻ"))
             {
                 var goc = Regex.Match(line, @"nợ gốc\s*:?\s*([\d.,]+)", RegexOptions.IgnoreCase).Groups[1].Value;
@@ -212,7 +301,7 @@ public partial class WordService
             if (amt.Length == 0) continue;
             if (inCard && card != null)
             {
-                if (lower.Contains("gốc")) card.NoGoc += ParseNumber(amt);
+                if (lower.Contains("gốc") || lower.Contains("dư nợ gốc")) card.NoGoc += ParseNumber(amt);
                 else if (lower.Contains("lãi") || lower.Contains("phí")) card.LaiPhi += ParseNumber(amt);
                 continue;
             }

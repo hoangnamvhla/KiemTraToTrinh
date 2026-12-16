@@ -3,14 +3,15 @@
 ## 1. TỔNG QUAN DỰ ÁN
 
 **Tên dự án:** KiemTraToTrinh  
-**Mục đích:** Ứng dụng Windows Forms C# hỗ trợ kiểm tra và tạo tờ trình miễn giảm lãi cho Sacombank-SBA  
+**Mục đích:** Ứng dụng Windows Forms C# hỗ trợ kiểm tra và tạo tờ trình xử lý nợ / miễn giảm lãi cho Sacombank-SBA  
 **Ngôn ngữ:** C# .NET 8 / Windows Forms  
-**Thư viện chính:** ClosedXML (Excel), DocumentFormat.OpenXml (Word)
+**Thư viện chính:** ClosedXML (Excel), DocumentFormat.OpenXml (Word)  
+**Repo GitHub:** https://github.com/hoangnamvhla/KiemTraToTrinh.git
 
-### Chức năng chính:
-1. **Kiểm tra dữ liệu**: So sánh dữ liệu giữa file Word (tờ trình đã nhập) và file Excel (dữ liệu nguồn)
-2. **Tạo tờ trình**: Tự động điền dữ liệu từ Excel vào mẫu Word
-3. **Tìm kiếm KH**: Tra cứu thông tin khách hàng từ file Excel
+### Chức năng chính (3 tab)
+1. **Kiểm tra tờ trình** — So sánh Word/PDF đã lập với Excel nguồn; xuất báo cáo Excel
+2. **Tạo tờ trình** — Điền dữ liệu Excel vào mẫu Word (BM-QTXLN.01 → 07)
+3. **Tìm kiếm KH** — Tra cứu theo mã KH / mã người liên quan; xuất Excel (không cột tờ trình)
 
 ---
 
@@ -18,194 +19,144 @@
 
 ```
 KiemTraToTrinh/
-├── MainForm.cs              # Form chính, UI và logic so sánh
-├── Models/
-│   └── CustomerData.cs      # Data models
+├── MainForm.cs                 # UI 3 tab, tạo/kiểm tra/tra cứu, validate mã KH
+├── Models/CustomerData.cs      # CustomerData, LoanData, TSBDData, TheTinDungData…
 ├── Services/
-│   ├── ExcelService.cs      # Đọc file Excel
-│   ├── WordService.cs       # Đọc file Word
-│   └── WordGenerator.cs     # Tạo file Word từ template
-└── Templates/               # Mẫu tờ trình Word
+│   ├── ExcelService.cs         # Đọc Khoản nợ / KH / TSĐB / HDVAY; DetectLoaiKH; TinhDuNoTheoLD
+│   ├── WordService.cs          # Đọc Word (+ partial Mau01, Mau05, MienGiamLai, Helpers)
+│   ├── WordGenerator.cs        # Tạo tờ trình (+ partial Mau01/02/05, Helpers, MienGiamLai)
+│   ├── MauToTrinhInfo.cs       # Enum Mau01–07, nhận diện mẫu
+│   ├── BaoCaoService.cs        # Xuất báo cáo / tra cứu Excel
+│   ├── PdfToDocxConverter.cs
+│   ├── XlsxStreamReader.cs
+│   └── SoSanh/                 # So sánh theo mẫu (SoSanhMau01/02/05, MienGiamLai…)
+└── Templates/                  # BM-QTXLN.01, 02, 05, 06, 07 (.docx)
 ```
+
+Mỗi mẫu tờ trình có code tách riêng khi khác biệt lớn: `WordGenerator.MauXX`, `WordService.MauXX`, `SoSanh/SoSanhMauXX`.
 
 ---
 
-## 3. DATA MODELS
+## 3. DATA MODELS (các field quan trọng)
 
-### CustomerData
-```csharp
-public class CustomerData
-{
-    public string MaKH { get; set; }           // Mã khách hàng
-    public string TenKH { get; set; }          // Tên khách hàng
-    public string CCCD_MST { get; set; }       // CCCD hoặc MST
-    public string DiaChi { get; set; }
-    public string NamSinh_ThanhLap { get; set; }
-    public string ChiNhanh { get; set; }
-    public string TenBoPhan { get; set; }      // HUB/XLN
-    public string CBXLN { get; set; }          // Cán bộ xử lý nợ
-    public string LoaiKH { get; set; }         // "CaNhan" hoặc "DoanhNghiep"
-    public string LoaiToTrinh { get; set; }
-    public decimal TongDuNo { get; set; }
-    public decimal TSBD_TongCong { get; set; }
-    public List<LoanData> Loans { get; set; }
-    public List<TSBDData> TSBDs { get; set; }
-    public List<TheTinDungData> TheTinDungs { get; set; }
-    public List<DeXuatData> DeXuats { get; set; }
-    
-    // Miễn giảm
-    public decimal TongSo_MienGiam { get; set; }
-    public decimal LaiTrongHan_MienGiam_Table { get; set; }
-    public decimal LaiQuaHan_MienGiam_Table { get; set; }
-    public string TyLeMienGiam { get; set; }
-}
-```
+### CustomerData (bổ sung so với bản cũ)
+| Field | Ý nghĩa |
+|-------|---------|
+| `GioiTinh` | Từ `GENDER_CDE` — dùng ông/bà |
+| `VoChong_Ten` / `VoChong_MaKH` / `VoChong_GioiTinh` | Người liên quan (đã merge) |
+| `VoChong_DDPL` | Chuỗi cũ: `Tên – Năm sinh – Mã khách hàng: …` (mẫu 05/06/07) |
+| `MauSo` | `"01"` khi đọc được mẫu 01 |
+| `TheTinDungs[]` | Từng thẻ; `MaKHChuThe` phân biệt thẻ KH / NLQ |
+| `TSBD_TrieuDong` | `true` chỉ khi bảng Word ghi ĐVT triệu đồng / trđ |
 
-### LoanData
-```csharp
-public class LoanData
-{
-    public string SoHDTD { get; set; }         // Số hợp đồng tín dụng
-    public string LdId { get; set; }           // LD_ID từ T24
-    public string NgayKy { get; set; }
-    public decimal SoTienGiaiNgan { get; set; }
-    public string LaiSuat { get; set; }
-    public string ThoiHan { get; set; }
-    public string MucDich { get; set; }
-    public string NgayQuaHan { get; set; }
-    public string NhomNo { get; set; }
-    public string TinhTrangNo { get; set; }
-    public decimal DPRR_DaTrich { get; set; }  // Dự phòng rủi ro đã trích
-    public decimal NoGoc { get; set; }
-    public decimal LaiTrongHan { get; set; }
-    public decimal LaiQuaHan { get; set; }
-    public string NgayDuNo { get; set; }
-    
-    // Text gốc từ Word (để so sánh format)
-    public string NoGocText { get; set; }
-    public string LaiTrongHanText { get; set; }
-    public string LaiQuaHanText { get; set; }
-    public string TongDuNoKhoanVayText { get; set; }
-}
-```
+### TheTinDungData
+- `SoHopDong`, `NoGoc`, `LaiPhi`, `Tong`, `MaKHChuThe`
 
-### TSBDData (Tài sản bảo đảm)
-```csharp
-public class TSBDData
-{
-    public int STT { get; set; }
-    public string MoTa { get; set; }           // Mô tả tài sản
-    public string ChuTS { get; set; }          // Chủ tài sản
-    public string DiaChiBDS { get; set; }      // Địa chỉ BĐS
-    public decimal DinhGiaChoVay { get; set; }
-    public decimal DinhGiaGanNhat { get; set; }
-    public string MaCoreT24 { get; set; }      // Mã Core trên T24 (chân tài sản)
-    
-    // Nghĩa vụ nợ liên kết
-    public decimal NghiaVu_NoGoc { get; set; }
-    public decimal NghiaVu_LaiTrongHan { get; set; }
-    public decimal NghiaVu_LaiQuaHan { get; set; }
-    public decimal NghiaVu_Tong { get; set; }
-}
-```
-
-### HDVayTSBD (Mapping HDVAY_TSDB)
-```csharp
-public class HDVayTSBD
-{
-    public string CustomerCde { get; set; }    // Mã KH
-    public string CollateralId { get; set; }   // Mã Core T24
-    public string LdId { get; set; }           // LD_ID khoản vay
-}
-```
+### TSBDData / HDVayTSBD
+- Không đổi ý nghĩa: nghĩa vụ TS gắn qua `MaCoreT24` → HDVAY → `TinhDuNoTheoLD` (**không cộng thẻ tín dụng**)
 
 ---
 
 ## 4. NGUỒN DỮ LIỆU EXCEL
 
-### File 1: Khoản nợ (RPT_SAOKE_VAY)
+### File 1: Khoản nợ
 | Cột | Mô tả |
 |-----|-------|
-| CUSTOMER_CDE | Mã khách hàng |
+| CUSTOMER_CDE | Mã KH |
 | COMMITMENT_ID | Số HĐTD |
 | LD_ID | Mã LD |
-| FULL_NAME | Tên KH |
+| FULL_NAME | Tên |
 | OS_AMT_LCL | Nợ gốc |
-| IN | Lãi trong hạn |
-| PE | Lãi phạt |
-| PS | Lãi phạt lãi |
-| Lãi dự thu | Lãi dự thu |
-| INTEREST_RATE | Lãi suất |
-| VALUE_DT | Ngày giải ngân |
-| MATURITY_DT | Ngày đáo hạn |
-| DB_GRP_INT | Nhóm nợ |
-| HUB_MAX | Tên bộ phận |
-| CBXLN | Cán bộ XLN |
-| CARD_CDE | Mã thẻ tín dụng |
+| IN / PE / PS / Lãi dự thu | Thành phần lãi |
+| CARD_CDE | Thẻ tín dụng (có giá trị + không COMMITMENT_ID → dòng thẻ) |
+| LAI THE TD | Lãi phí thẻ (nếu có) |
+| HUB_MAX, CBXLN, PROCESS_DT… | Bộ phận, CBXLN, ngày dư nợ |
 
-**Công thức tính:**
-- Lãi trong hạn = IN + (2/3 * PE) + Lãi dự thu
-- Lãi quá hạn = (1/3 * PE) + PS
-- Tổng dư nợ = Nợ gốc + Lãi trong hạn + Lãi quá hạn + Thẻ tín dụng
+**Công thức:**
+- Lãi trong hạn = IN + (2/3 × PE) + Lãi dự thu  
+- Lãi quá hạn = (1/3 × PE) + PS  
+- **Tổng nghĩa vụ KH** = khoản vay + thẻ  
+- **Nghĩa vụ cột TSBĐ** = chỉ dư nợ LD gắn tài sản (bỏ thẻ)
 
-### File 2: Khách hàng (TBL_CUSTOMER)
-| Cột | Mô tả |
-|-----|-------|
-| CUSTOMER_CDE | Mã KH |
-| SHORT_NAME | Tên KH |
-| LEGAL_ID | CCCD/MST |
-| BIRTHDAY | Ngày sinh |
-| STREET, WARDS, TOWN_COUNTRY | Địa chỉ |
+### File 2: Khách hàng (`TBL_CUSTOMER`)
+- `GENDER_CDE`, `LEGAL_ID`, địa chỉ, `LHDN` / quan hệ → nhận diện DN, ĐDPL
 
-### File 3: TSĐB (Rpt_Bao_Cao_tinh_trang_tai_san)
-| Cột | Mô tả |
-|-----|-------|
-| Mã KH Vay | Mã KH (có thể nhiều, phân cách bằng ;) |
-| Tên Tài Sản | Mô tả TS |
-| Thông Tin Chủ Tài Sản | Chủ TS |
-| Địa chỉ bất động sản | Địa chỉ BĐS |
-| Giá trị quy đổi VNĐ | Định giá cho vay |
-| Mã Core trên T24 | Chân tài sản |
-| SECURITY_NO | Số HĐTC |
-| Ngày Tạo TS | Ngày thế chấp |
-
-### File 4: HDVAY_TSDB (Mapping)
-| Cột | Mô tả |
-|-----|-------|
-| CUSTOMER_CDE | Mã KH |
-| COLLATERAL_ID | Mã Core T24 |
-| LD_ID | Mã LD khoản vay |
+### File 3–4: TSĐB + HDVAY_TSDB
+- Ưu tiên tên có dấu từ cột **Thông Tin Chủ Tài Sản** khớp đúng `(mã KH)`
 
 ---
 
-## 5. LOGIC NGHIỆP VỤ QUAN TRỌNG
+## 5. ĐỊNH DẠNG TÊN (dùng chung mọi mẫu tạo)
 
-### 5.1 So sánh số tiền
-- Giữ nguyên format user nhập (dấu . hoặc ,)
-- Nếu có cả . và , trong cùng số → Sai format
-- So sánh giá trị số sau khi loại bỏ dấu phân cách
+Helper: `WordGenerator.Helpers` — `ToTitleCaseVi`, `FormatTenKemId`, `FormatDanhSachKhachHang`, viết tắt DN UPPERCASE.
 
-### 5.2 So sánh Tên bộ phận
-- XLN = HUB
-- Q. = QUẬN
-- Ví dụ: "XLN Q.11" khớp với "HUB QUAN 11"
+| Ngữ cảnh | Format |
+|----------|--------|
+| V/v, chỗ “thông tin KH” (01/02/05…) | `bà Nguyễn Thu Hà (ID: …) và ông … (ID: …)` — ông/bà **viết thường** |
+| DN | Không ông/bà; viết tắt **TNHH, TM, DV, CTY, CTCP, MTV…** toàn chữ hoa |
+| Cột Tên KH mẫu **05/06/07** | Chỉ tên Title Case, **không** ông/bà, **không** `(ID:)` (đã có dòng Mã KH) |
+| Vợ/chồng / ĐDPL mẫu **05/06/07** | Format cũ: `Tên – Năm sinh – Mã khách hàng: …` |
+| CSH trong bảng TSĐB | `CSH: Nguyễn Thu Hà` (Title Case, bỏ `(ID)`) |
+| Tên file xuất | `Template_Nguyễn Thu Hà.docx` (Title Case) |
 
-### 5.3 So sánh Chủ TS
-- Bỏ tiền tố "Ông", "Bà", "Ông/bà"
-- Bỏ mã KH trong ngoặc
-- So sánh không dấu, không phân biệt hoa thường
+---
 
-### 5.4 Match TSĐB
-1. Ưu tiên match theo số thửa
-2. Nếu không có thửa → match theo địa chỉ (50% từ khóa khớp)
-3. Nếu địa chỉ rỗng hoặc "-" → match theo tên tài sản
+## 6. TẠO TỜ TRÌNH THEO MẪU
 
-### 5.5 Tính Nghĩa vụ nợ TSĐB
-1. Lấy MaCoreT24 từ TSĐB
-2. Tìm LD_ID trong HDVAY_TSDB theo (MaCoreT24, MaKH)
-3. Tính dư nợ từ file Khoản nợ theo các LD_ID tìm được
+### Mẫu có ô **Mã người liên quan**
+`01, 02, 05, 06, 07` — merge thẻ tín dụng của mã NLQ vào KH chính (`MergeRelatedCards` / `MergeVoChong`).
 
-### 5.6 Cấp duyệt miễn giảm
+### Validate khi tạo (06 / 07)
+| Mẫu | Mã KH chính | Mã NLQ (nếu nhập) |
+|-----|-------------|-------------------|
+| **06** Cá nhân | Cá nhân | Cá nhân |
+| **07** Doanh nghiệp | Doanh nghiệp | Cá nhân |
+
+- Hai mã **không được trùng**  
+- Nhận diện CN/DN: `ExcelService.DetectLoaiKH` (LHDN + dấu hiệu tên)
+
+### BM-QTXLN.01 — Đề xuất biện pháp XLN
+- V/v: `Đề xuất... đối với khách hàng {tên+(ID)} - tại chi nhánh …`
+- Số tiền vay = **số tiền giải ngân** – HĐTD – ngày ký  
+- Tổng nghĩa vụ nợ: nợ gốc / LTH / LQH + **thẻ tách theo chủ**:
+  ```
+  - Thẻ tín dụng của bà A: x đồng
+  + Dư nợ gốc: …
+  + Nợ lãi, phí thuế: …
+  ```
+- Bảng TSĐB: **để trống** cột định giá hiện nay; nghĩa vụ **không** cộng thẻ  
+- Kiểm tra/đọc Word: parse `(ID: …)`, thẻ theo chủ, NQH `Phát sinh NQH ngày…`
+
+### BM-QTXLN.05
+- Điền `chi nhánh […]` trong V/v **trước** khi gộp đoạn bỏ `(ID: […])`  
+- Cột Tên KH / ĐDPL format bảng cũ (mục 5)
+
+### BM-QTXLN.06 / 07 — Miễn giảm lãi
+- 06: cá nhân; 07: DN + mã NLQ cá nhân  
+- 07: cột **Định giá gần nhất (Ngày)** để trống  
+- Bảng đề xuất hệ thống / DN điền từ dư nợ Excel
+
+### BM-QTXLN.02
+- Căn cứ / bảng dư nợ LD; dùng chung format tên
+
+---
+
+## 7. KIỂM TRA / SO SÁNH
+
+- Chọn bộ so sánh: `SoSanhToTrinh.Tao` → `SoSanhMau01` / `Mau02` / `Mau05` / `SoSanhMienGiamLai`  
+- **Tổng cộng nghĩa vụ TSBĐ (Excel):** cộng nghĩa vụ từng TS qua LD gắn TSBĐ — **không cộng thẻ**  
+- Nhãn **“Khớp (làm tròn trđ)”** chỉ khi bảng Word thật sự ĐVT triệu đồng (`TSBD_TrieuDong`); mẫu 01 ghi đồng → hiện **Khớp**  
+- Mẫu 01: so thêm Người liên quan / Mã NLQ lấy từ V/v–Tên KH
+
+---
+
+## 8. LOGIC NGHIỆP VỤ KHÁC (giữ)
+
+### So sánh số / tên bộ phận / chủ TS / match TSĐB
+- Giữ format số Word; XLN≈HUB; bỏ Ông/Bà và `(mã)` khi so chủ TS  
+- Match TS: thửa → địa chỉ → mô tả
+
+### Cấp duyệt miễn giảm
 | Số tiền miễn giảm | Cấp duyệt |
 |-------------------|-----------|
 | ≤ 50 triệu | Trưởng phòng XLN |
@@ -217,58 +168,31 @@ public class HDVayTSBD
 
 ---
 
-## 6. MẪU TỜ TRÌNH
+## 9. TRẠNG THÁI CÔNG VIỆC
 
-### BM-QTXLN.06 - Cá nhân
-### BM-QTXLN.07 - Doanh nghiệp
+### Đã hoàn thành
+- [x] Đọc Excel đa file; đọc/tạo Word đa mẫu  
+- [x] Tạo + kiểm tra mẫu **01, 02, 05, 06, 07**  
+- [x] Format tên thống nhất; thẻ tách theo chủ (01)  
+- [x] Validate loại KH / trùng mã NLQ (06/07)  
+- [x] Tổng cộng TSBĐ Excel = sum TS (không thẻ); sửa nhãn trđ  
+- [x] Tab tìm kiếm + xuất Excel; đồng bộ layout tab  
 
-**Cấu trúc bảng Thông tin khoản nợ (mẫu mới - ngang):**
-```
-| HĐTD số: | [HĐTD 1] | [HĐTD 2] | [HĐTD 3] |
-| Ký ngày: | ... | ... | ... |
-| Số tiền giải ngân: | ... | ... | ... |
-...
-| THÔNG TIN THẺ TÍN DỤNG: |
-| Số hợp đồng thẻ: | [Thẻ 1] | [Thẻ 2] | [Thẻ 3] |
-| Tổng nghĩa vụ nợ của KH: | [Tổng] |
-```
-
-**Quy tắc:**
-- Nếu chỉ có 1 HĐTD → merge các cột còn lại thành 1
-- Nếu không có thẻ tín dụng → xóa section THÔNG TIN THẺ TÍN DỤNG
-- Nếu chỉ có 1 TSĐB → xóa dòng TS2, giữ TS1 và Tổng cộng
+### Việc để sau
+- [ ] Mẫu **03, 04** (tạo/đọc/so sánh đầy đủ)  
+- [ ] Tối ưu đọc file Excel rất lớn  
+- [ ] Xử lý bảng Word bị ngắt trang phức tạp  
 
 ---
 
-## 7. CÔNG VIỆC ĐANG THỰC HIỆN
+## 10. LƯU Ý KHI CODE / CHUYỂN MÁY
 
-### Đã hoàn thành:
-- [x] Đọc Excel đa file (KH, Khoản nợ, TSĐB, HDVAY)
-- [x] Đọc Word với nhiều format table
-- [x] So sánh và hiển thị kết quả
-- [x] Tạo tờ trình cơ bản
-- [x] Tính nghĩa vụ nợ theo LD_ID
-
-### Đang làm:
-- [ ] FillTSBDTable: Điền đủ cột Nghĩa vụ, xóa dòng thừa
-- [ ] Merge cột khi ít HĐTD
-- [ ] Xóa section thẻ nếu không có thẻ
-
-### Cần làm tiếp:
-- [ ] Tối ưu tốc độ đọc file lớn
-- [ ] Xử lý table bị ngắt trang
-- [ ] Thêm mẫu BM-QTXLN.07 (doanh nghiệp)
+1. Clone: `git clone https://github.com/hoangnamvhla/KiemTraToTrinh.git`  
+2. SDK: **.NET 8**; mở `KiemTraToTrinh.csproj`, `dotnet build` / Publish  
+3. File Excel đang mở → copy tạm trước khi đọc  
+4. Template nằm trong `Templates/` (copy theo output khi publish)  
+5. Không commit `.env` / file chứa dữ liệu khách hàng thật  
 
 ---
 
-## 8. LƯU Ý KHI CODE
-
-1. **File Excel đang mở**: Copy sang file tạm trước khi đọc
-2. **Encoding**: Xử lý tiếng Việt có dấu
-3. **Null check**: Luôn kiểm tra null trước khi truy cập
-4. **Performance**: Dùng lock khi đọc song song
-5. **Format số**: Giữ nguyên format gốc từ Word để so sánh
-
----
-
-*Cập nhật: 08/12/2026*
+*Cập nhật: 16/12/2026*

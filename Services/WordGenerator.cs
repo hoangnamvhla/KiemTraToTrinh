@@ -43,7 +43,8 @@ public partial class WordGenerator
         else
             ngayDuNo = ngayDuNo.Trim();
 
-        var tenKH = ToTitleCase(customer.TenKH ?? "");
+        // Tên hiển thị thống nhất mọi mẫu: Ông/Bà + TitleCase + (ID: mã); kèm người liên quan nếu có
+        var tenKH = FormatDanhSachKhachHang(customer);
         var chiNhanh = FormatChiNhanh(customer.ChiNhanh ?? "");
 
         // Trước: điền ngày dư nợ vào các chỗ "tạm tính đến ngày"
@@ -70,6 +71,7 @@ public partial class WordGenerator
             { "[Tên Đơn vị]", customer.TenBoPhan ?? "" },
             { "[Thông tin theo HĐTD]", tenKH },
             { "[Thông tin theo HDTD]", tenKH },
+            { "[Thông tin theo HĐTD/HĐTC]", tenKH },
             { "[Tên Chi nhánh]", chiNhanh },
             { "[Tên chi nhánh]", chiNhanh },
             { "[Tên đơn vị]", customer.TenBoPhan ?? "" },
@@ -87,10 +89,10 @@ public partial class WordGenerator
 
         ReplaceInParagraphs(body, replacements);
         InsertMultipleHDTD(body, customer);
-        FillCustomerTable(body, customer);
+        FillCustomerTable(body, customer, mau);
 
         FillMultipleLoanTables(body, customer);
-        FillTSBDTable(body, customer, ngayDuNo);
+        FillTSBDTable(body, customer, ngayDuNo, mau);
 
         // Bước riêng của từng mẫu, chạy sau các bảng chung
         switch (mau)
@@ -102,7 +104,7 @@ public partial class WordGenerator
                 HoanThienMau02(body, customer);
                 break;
             case MauToTrinhId.Mau01:
-                FillToTrinh01(body, customer, tenKH, ngayDuNo);
+                FillToTrinh01(body, customer, tenKH, chiNhanh, ngayDuNo);
                 break;
         }
 
@@ -146,8 +148,11 @@ public partial class WordGenerator
         }
     }
 
-    private void FillCustomerTable(Body body, CustomerData customer)
+    private void FillCustomerTable(Body body, CustomerData customer, MauToTrinhId mau = MauToTrinhId.Khac)
     {
+        // Mẫu 05/06/07: cột Tên KH / Vợ chồng / ĐDPL giữ format cũ (không ông/bà, không (ID:))
+        bool bangCu050607 = mau is MauToTrinhId.Mau05 or MauToTrinhId.Mau06 or MauToTrinhId.Mau07;
+
         foreach (var table in body.Descendants<Table>())
         {
             foreach (var row in table.Elements<TableRow>())
@@ -158,13 +163,26 @@ public partial class WordGenerator
                 var label = GetCellText(cells[0]).ToLower().Trim();
                 var valueCell = cells[1];
 
-                if (label.Contains("tên khách hàng"))
-                    SetCellText(valueCell, customer.TenKH ?? "");
+                if (label.Contains("tên khách hàng") || label is "tên kh" or "tên kh:")
+                {
+                    if (bangCu050607)
+                        SetCellText(valueCell, FormatTenKhachHangBangCu(customer));
+                    else
+                        SetCellText(valueCell, FormatDanhSachKhachHang(customer));
+                }
                 else if (label.Contains("cccd") || label.Contains("mst") || label.Contains("msdn"))
                     SetCellText(valueCell, customer.CCCD_MST ?? "");
                 // "Vợ/chồng - Năm sinh – Mã khách hàng" cũng chứa "mã khách hàng" → xét trước
-                else if (label.Contains("vợ") || label.Contains("chồng") || label.Contains("đdpl") || label.Contains("đại diện"))
-                    SetCellText(valueCell, customer.VoChong_DDPL ?? "");
+                else if (label.Contains("vợ") || label.Contains("chồng") || label.Contains("đdpl") || label.Contains("đại diện") || label.Contains("đồng trả nợ"))
+                {
+                    if (bangCu050607)
+                        SetCellText(valueCell, FormatVoChongDdplCu(customer));
+                    else
+                    {
+                        var vc = FormatTenKemId(customer.VoChong_Ten, customer.VoChong_MaKH, customer.VoChong_GioiTinh, doanhNghiep: false);
+                        SetCellText(valueCell, string.IsNullOrWhiteSpace(vc) ? (customer.VoChong_DDPL ?? "") : vc);
+                    }
+                }
                 else if (label.Contains("mã khách hàng"))
                     SetCellText(valueCell, customer.MaKH ?? "");
                 else if (label.Contains("năm thành lập") || (label.Contains("năm sinh") && !label.Contains("đdpl") && !label.Contains("vợ") && !label.Contains("chồng")))
@@ -550,12 +568,14 @@ public partial class WordGenerator
         }
     }
 
-    private void FillTSBDTable(Body body, CustomerData customer, string ngayDuNo)
+    private void FillTSBDTable(Body body, CustomerData customer, string ngayDuNo, MauToTrinhId mau = MauToTrinhId.Khac)
     {
         if (customer.TSBDs == null || customer.TSBDs.Count == 0) return;
 
         // Tính Nghĩa vụ theo MaCoreT24 → HDVAY → dư nợ LD (giống MainForm)
         TinhNghiaVuTSBD(customer);
+        // Mẫu 07: cột "Định giá gần nhất (Ngày)" để trống — CV tự điền
+        bool boDinhGiaGanNhat = mau == MauToTrinhId.Mau07;
 
         Table? tsbdTable = null;
         TableRow? templateRow = null;
@@ -633,7 +653,8 @@ public partial class WordGenerator
                 SetCellText(cells[0], $"TS{i + 1}");
                 SetCellText(cells[1], tsbd.MoTa ?? "");
                 if (cells.Count > 2) SetCellText(cells[2], FormatMoney(tsbd.DinhGiaChoVay));
-                if (cells.Count > 3) SetCellText(cells[3], FormatMoney(tsbd.DinhGiaGanNhat));
+                if (cells.Count > 3)
+                    SetCellText(cells[3], boDinhGiaGanNhat ? "" : FormatMoney(tsbd.DinhGiaGanNhat));
                 if (cells.Count > 4) SetCellText(cells[4], FormatMoney(tsbd.NghiaVu_NoGoc));
                 if (cells.Count > 5) SetCellText(cells[5], FormatMoney(tsbd.NghiaVu_LaiTrongHan));
                 if (cells.Count > 6) SetCellText(cells[6], FormatMoney(tsbd.NghiaVu_LaiQuaHan));
@@ -649,7 +670,7 @@ public partial class WordGenerator
             var firstSpan = cells[0].TableCellProperties?.GridSpan?.Val?.Value ?? 1;
             var offset = Math.Max(0, firstSpan - 1); // 8 cột data → 7 ô total khi span=2
 
-            // Index theo dòng data: [2]=ĐG cho vay, [4]=Nợ gốc, [5]=Lãi TH, [6]=Lãi QH, [7]=Tổng
+            // Index theo dòng data: [2]=ĐG cho vay, [3]=ĐG gần nhất, [4]=Nợ gốc, [5]=Lãi TH, [6]=Lãi QH, [7]=Tổng
             void SetTotal(int dataColIndex, string value)
             {
                 var idx = dataColIndex - offset;
@@ -658,6 +679,8 @@ public partial class WordGenerator
             }
 
             SetTotal(2, FormatMoney(customer.TSBD_TongCong));
+            if (boDinhGiaGanNhat)
+                SetTotal(3, "");
             SetTotal(4, FormatMoney(customer.TSBDs.Sum(t => t.NghiaVu_NoGoc)));
             SetTotal(5, FormatMoney(customer.TSBDs.Sum(t => t.NghiaVu_LaiTrongHan)));
             SetTotal(6, FormatMoney(customer.TSBDs.Sum(t => t.NghiaVu_LaiQuaHan)));

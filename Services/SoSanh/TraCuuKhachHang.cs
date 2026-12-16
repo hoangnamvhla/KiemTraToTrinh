@@ -153,19 +153,36 @@ namespace KiemTraToTrinh.Services.SoSanh
             if (tsbds.Count > 0)
                 Them("Tổng cộng - ĐG cho vay", So(kh.TSBD_TongCong));
 
-            // ---------- Tổng cộng nghĩa vụ (cùng công thức tờ trình: khoản vay + thẻ tín dụng)
-            var noGoc = loans.Sum(l => l.NoGoc);
-            var laiTH = loans.Sum(l => l.LaiTrongHan);
-            var laiQH = loans.Sum(l => l.LaiQuaHan);
-            var theTong = kh.TheTinDung_Tong;
-            var theNoGoc = kh.TheTinDung_NoGoc > 0 ? kh.TheTinDung_NoGoc : theTong;
-            var theLaiPhi = kh.TheTinDung_LaiPhi;
-            if (theLaiPhi == 0 && theTong > theNoGoc) theLaiPhi = theTong - theNoGoc;
+            // ---------- Tổng cộng nghĩa vụ TSBĐ = cộng từng TS (không cộng thẻ), cùng tạo tờ trình 01/06/07
+            decimal tongGoc = 0, tongLth = 0, tongLqh = 0;
+            foreach (var ts in tsbds)
+            {
+                if (!string.IsNullOrEmpty(ts.MaCoreT24) && !string.IsNullOrEmpty(ctx.KhoanNoFile))
+                {
+                    var ldIds = ctx.HdvayData
+                        .Where(h => h.CollateralId == ts.MaCoreT24 && h.CustomerCde == kh.MaKH)
+                        .Select(h => h.LdId.Replace("PD", "").Replace("LD", ""))
+                        .Distinct()
+                        .ToList();
+                    if (ldIds.Count > 0)
+                    {
+                        var (g, th, qh) = ctx.ExcelService.TinhDuNoTheoLD(ctx.KhoanNoFile, kh.MaKH, ldIds);
+                        tongGoc += g; tongLth += th; tongLqh += qh;
+                        continue;
+                    }
+                }
+                if (ts.NghiaVu_Tong > 0 || ts.NghiaVu_NoGoc > 0)
+                {
+                    tongGoc += ts.NghiaVu_NoGoc;
+                    tongLth += ts.NghiaVu_LaiTrongHan;
+                    tongLqh += ts.NghiaVu_LaiQuaHan;
+                }
+            }
 
-            Them("Tổng cộng - Nợ gốc", So(noGoc + theNoGoc));
-            Them("Tổng cộng - Lãi trong hạn", So(laiTH + theLaiPhi));
-            Them("Tổng cộng - Lãi quá hạn", So(laiQH));
-            Them("Tổng cộng - Tổng", So(noGoc + laiTH + laiQH + theTong));
+            Them("Tổng cộng - Nợ gốc", So(tongGoc));
+            Them("Tổng cộng - Lãi trong hạn", So(tongLth));
+            Them("Tổng cộng - Lãi quá hạn", So(tongLqh));
+            Them("Tổng cộng - Tổng", So(tongGoc + tongLth + tongLqh));
         }
     }
 }

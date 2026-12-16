@@ -1,4 +1,5 @@
 ﻿using ClosedXML.Excel;
+using System.Text.RegularExpressions;
 
 namespace KiemTraToTrinh.Services;
 
@@ -382,6 +383,11 @@ public class ExcelService
             foreach (var maKH in maKHList)
             {
                 var customer = customerMap[maKH];
+                // Ưu tiên tên có dấu tiếng Việt trong "Thông Tin Chủ Tài Sản" khớp đúng mã KH (cột có thể nhiều NAME(ID))
+                var tenChuTheoId = ExtractTenChuTSTheoMaKH(chuTS, maKH);
+                if (CoChuTiengViet(tenChuTheoId))
+                    customer.TenKH = tenChuTheoId;
+
                 customer.TSBDs.Add(new TSBDData
                 {
                     STT = customer.TSBDs.Count + 1,
@@ -447,6 +453,7 @@ public class ExcelService
         var colWards = GetCol("WARDS");
         var colIndustry = GetCol("INDUSTRY_NAME_VN");
         var colLhdn = GetCol("LHDN");
+        var colGender = GetCol("GENDER_CDE");
         var colRelation = GetCol("RELATION_CDE");
         var colRelCustomer = GetCol("REL_CUSTOMER");
 
@@ -464,6 +471,7 @@ public class ExcelService
             if (!customerMap.TryGetValue(maKH, out var customer)) continue;
 
             customer.TenKH = CellStr(row, colShortName);
+            customer.GioiTinh = CellStr(row, colGender);
             customer.CCCD_MST = CellStr(row, colLegalId);
 
             var birthday = CellStr(row, colBirthday);
@@ -521,7 +529,8 @@ public class ExcelService
         }
     }
 
-    private static string DetectLoaiKH(string lhdn, string tenKH)
+    /// <summary>Nhận diện cá nhân / doanh nghiệp từ LHDN (file KH) hoặc dấu hiệu trong tên.</summary>
+    public static string DetectLoaiKH(string? lhdn, string? tenKH)
     {
         if (!string.IsNullOrWhiteSpace(lhdn) &&
             !lhdn.Equals("NONE", StringComparison.OrdinalIgnoreCase))
@@ -530,10 +539,40 @@ public class ExcelService
         var ten = (tenKH ?? "").ToUpperInvariant();
         if (ten.Contains("CONG TY") || ten.Contains("CÔNG TY") || ten.Contains("TNHH") ||
             ten.Contains("COMPANY") || ten.Contains("JOINT STOCK") || ten.Contains("CORPORATION") ||
-            ten.Contains("CO LTD") || ten.Contains("CO.,") || ten.Contains("JSC"))
+            ten.Contains("CO LTD") || ten.Contains("CO.,") || ten.Contains("JSC") ||
+            ten.Contains("CTTNHH") || ten.Contains("CTCP") || ten.Contains(" CT ") ||
+            ten.StartsWith("CTY ") || ten.Contains(" CTY ") || ten.Contains("MTV") ||
+            ten.Contains("TỔNG CÔNG TY") || ten.Contains("TONG CONG TY") || ten.Contains("DNTN"))
             return "DoanhNghiep";
 
         return "CaNhan";
+    }
+
+    /// <summary>
+    /// Cột "Thông Tin Chủ Tài Sản" dạng "TÊN A(123); TÊN B(456)" — lấy đúng tên theo mã KH.
+    /// </summary>
+    public static string ExtractTenChuTSTheoMaKH(string? chuTS, string maKH)
+    {
+        if (string.IsNullOrWhiteSpace(chuTS) || string.IsNullOrWhiteSpace(maKH)) return "";
+        var ma = maKH.Trim().TrimStart('0');
+        foreach (Match m in Regex.Matches(chuTS, @"([^;|]+?)\s*\(\s*(\d+)\s*\)"))
+        {
+            var id = m.Groups[2].Value.Trim().TrimStart('0');
+            if (!id.Equals(ma, StringComparison.OrdinalIgnoreCase) &&
+                !m.Groups[2].Value.Trim().Equals(maKH.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+            return m.Groups[1].Value.Trim().Trim(' ', '-', '–', '|');
+        }
+        return "";
+    }
+
+    /// <summary>Tên có dấu tiếng Việt (ưu tiên hơn SHORT_NAME không dấu).</summary>
+    public static bool CoChuTiengViet(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return Regex.IsMatch(text,
+            @"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     /// <summary>
@@ -681,6 +720,8 @@ public class ExcelService
         var colPs = GetCol("PS");
         var colDuThu = GetCol("Lãi dự thu");
         var colOsAmt = GetCol("OS_AMT_LCL");
+        var colCard = GetCol("CARD_CDE");
+        var colCommit = GetCol("COMMITMENT_ID");
 
         string CellStr(int row, int col) => col > 0 ? sheet.Cell(row, col).GetString().Trim() : "";
         decimal CellDec(int row, int col) => col > 0 ? GetDecimal(sheet.Cell(row, col)) : 0;
@@ -690,6 +731,13 @@ public class ExcelService
         {
             if (!CellStr(row, colMaKH).Equals(maKH, StringComparison.OrdinalIgnoreCase))
                 continue;
+
+            // Không cộng thẻ tín dụng vào nghĩa vụ TSBĐ (Vốn/LTH/LQH/Tổng)
+            var cardCde = CellStr(row, colCard);
+            var commitmentId = CellStr(row, colCommit);
+            var isCard = !string.IsNullOrEmpty(cardCde) && cardCde != "0" && cardCde != "-1"
+                         && string.IsNullOrEmpty(commitmentId);
+            if (isCard) continue;
 
             var ldId = CellStr(row, colLdId).Replace("PD", "").Replace("LD", "");
             if (string.IsNullOrEmpty(ldId)) continue;

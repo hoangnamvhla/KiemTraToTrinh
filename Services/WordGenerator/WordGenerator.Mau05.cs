@@ -14,6 +14,8 @@ public partial class WordGenerator
     /// </summary>
     private void FillKhachHang05(Body body, CustomerData customer, string tenKH, string chiNhanh)
     {
+        var cnValue = Regex.Replace(chiNhanh ?? "", @"^\s*chi\s*nhánh\s*", "", RegexOptions.IgnoreCase).Trim();
+
         foreach (var para in body.Descendants<Paragraph>().ToList())
         {
             var full = string.Concat(para.Descendants<Text>().Select(t => t.Text));
@@ -23,21 +25,35 @@ public partial class WordGenerator
             if (!full.TrimStart().StartsWith("V/v", StringComparison.OrdinalIgnoreCase)) continue;
 
             var texts = para.Descendants<Text>().ToList();
-            // Điền "[…]" (3 run: "[", "…", "]") đứng sau run có chữ anchor
+            // Điền "[…]" (3 run: "[", "…", "]") đứng sau run có chữ anchor — phải làm trước khi gộp đoạn
             void FillBracket(Func<string, bool> anchor, string value)
             {
+                if (string.IsNullOrWhiteSpace(value)) return;
                 int a = texts.FindIndex(t => anchor(t.Text.Trim()));
                 if (a < 0) return;
                 int b = texts.FindIndex(a + 1, t => t.Text.Trim() == "[");
                 if (b < 0 || b + 2 >= texts.Count) return;
                 texts[b].Text = value;
                 texts[b].Space = SpaceProcessingModeValues.Preserve;
-                if (texts[b + 1].Text.Trim() == "…") texts[b + 1].Text = "";
+                if (texts[b + 1].Text.Trim() is "…" or "...") texts[b + 1].Text = "";
                 if (texts[b + 2].Text.Trim() == "]") texts[b + 2].Text = "";
             }
-            FillBracket(t => t == "ID", customer.MaKH ?? "");
-            FillBracket(t => t.Equals("chi nhánh", StringComparison.OrdinalIgnoreCase),
-                Regex.Replace(chiNhanh ?? "", @"^\s*chi\s*nhánh\s*", "", RegexOptions.IgnoreCase));
+
+            // Điền chi nhánh […] khi cấu trúc run còn nguyên
+            FillBracket(t => t.Equals("chi nhánh", StringComparison.OrdinalIgnoreCase), cnValue);
+            // Chỉ điền ID riêng khi tên chưa kèm ID
+            if (!tenKH.Contains("(ID:", StringComparison.OrdinalIgnoreCase))
+                FillBracket(t => t.Equals("ID", StringComparison.OrdinalIgnoreCase), customer.MaKH ?? "");
+
+            // tenKH đã có "(ID: …)" → bỏ placeholder "(ID: […])" của mẫu (sau khi đã điền chi nhánh)
+            full = string.Concat(para.Descendants<Text>().Select(t => t.Text));
+            var n = full;
+            if (tenKH.Contains("(ID:", StringComparison.OrdinalIgnoreCase))
+                n = Regex.Replace(n, @"\s*\(\s*ID\s*:\s*\[?\s*…?\s*\]?\s*\)", "", RegexOptions.IgnoreCase);
+            // Fallback nếu FillBracket không bắt được (run bị gộp / khác cấu trúc)
+            if (cnValue.Length > 0 && Regex.IsMatch(n, @"chi\s*nhánh\s*\[\s*(?:…|\.{2,3})\s*\]", RegexOptions.IgnoreCase))
+                n = Regex.Replace(n, @"chi\s*nhánh\s*\[\s*(?:…|\.{2,3})\s*\]", $"chi nhánh {cnValue}", RegexOptions.IgnoreCase);
+            if (n != full) SetParagraphText(para, n);
         }
     }
 

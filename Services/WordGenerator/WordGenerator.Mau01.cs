@@ -6,24 +6,33 @@ using System.Text.RegularExpressions;
 
 namespace KiemTraToTrinh.Services;
 
-/// <summary>BM-QTXLN.01 — Tờ trình đề xuất biện pháp xử lý nợ (khởi kiện, thu giữ, bán đấu giá…): phần tạo tờ trình.</summary>
+/// <summary>BM-QTXLN.01 — Tờ trình đề xuất biện pháp xử lý nợ (khởi kiện, tố tụng, thi hành án, bán tài sản, thu giữ…): phần tạo tờ trình.</summary>
 public partial class WordGenerator
 {
     /// <summary>
-    /// BM-QTXLN.01: bảng giới thiệu KH (số tiền vay, tổng nghĩa vụ, lãi suất, tình trạng), bảng TSBĐ
-    /// (dòng Tổng cộng nằm trên các dòng TS), ô "Nhận tài sản" và số tiền khởi kiện.
+    /// BM-QTXLN.01: dòng V/v, căn cứ HĐTD/HĐTC, bảng giới thiệu KH (số tiền vay = giải ngân – HĐTD – ngày ký),
+    /// bảng TSBĐ (dòng Tổng cộng nằm trên các dòng TS), ô "Nhận tài sản" và số tiền khởi kiện.
     /// </summary>
-    private void FillToTrinh01(Body body, CustomerData customer, string tenKH, string ngayDuNo)
+    private void FillToTrinh01(Body body, CustomerData customer, string tenKH, string chiNhanh, string ngayDuNo)
     {
+        FillVv01(body, customer, tenKH, chiNhanh);
+        FillCanCu01(body, customer);
+
         var loans = GetFillLoans(customer);
         var noGoc = loans.Sum(l => l.NoGoc);
         var lth = loans.Sum(l => l.LaiTrongHan);
         var lqh = loans.Sum(l => l.LaiQuaHan);
-        var the = customer.TheTinDung_Tong;
+        // Tổng thẻ = cộng từng chủ thẻ (KH + NLQ), không chỉ 1 dòng gộp
+        var theGroups = GroupTheTinDungTheoChu(customer);
+        var the = theGroups.Sum(g => g.Tong);
         static string D(decimal v) => $"{v:N0} đồng";
+        // "Phát sinh NQH ngày …" = Ngày quá hạn (OVERDUE_DT) sớm nhất trong các khoản vay
         var ngayQH = loans
-            .Select(l => DateTime.TryParseExact(l.NgayQuaHan, "dd/MM/yyyy", null, System.Globalization.DateTimeStyles.None, out var d) ? d : (DateTime?)null)
-            .Where(d => d.HasValue).OrderBy(d => d).FirstOrDefault()?.ToString("dd/MM/yyyy") ?? "";
+            .Select(l => ParseNgayQuaHan01(l.NgayQuaHan))
+            .Where(d => d.HasValue)
+            .OrderBy(d => d)
+            .FirstOrDefault()?.ToString("dd/MM/yyyy")
+            ?? loans.Select(l => (l.NgayQuaHan ?? "").Trim()).FirstOrDefault(s => s.Length > 0) ?? "";
 
         foreach (var row in body.Descendants<TableRow>().ToList())
         {
@@ -34,22 +43,28 @@ public partial class WordGenerator
 
             if (label.StartsWith("tên khách hàng"))
             {
-                var parts = new List<string> { customer.TenKH ?? "" };
-                if (!string.IsNullOrWhiteSpace(customer.CCCD_MST))
-                    parts.Add($"{(customer.LoaiKH == "DoanhNghiep" ? "MST" : "CCCD")}: {customer.CCCD_MST}");
-                if (!string.IsNullOrWhiteSpace(customer.MaKH)) parts.Add($"Mã KH: {customer.MaKH}");
-                SetCellText(cell, string.Join(" – ", parts));
+                // Cùng định dạng mọi mẫu: Ông/Bà + tên + (ID: mã); không ghi CCCD
+                SetCellText(cell, string.IsNullOrWhiteSpace(tenKH) ? FormatDanhSachKhachHang(customer) : tenKH);
+            }
+            else if (label.StartsWith("địa chỉ") || label.StartsWith("địa chỉ/trụ sở"))
+            {
+                if (!string.IsNullOrWhiteSpace(customer.DiaChi))
+                    SetCellText(cell, customer.DiaChi);
+            }
+            else if (label.StartsWith("ngành nghề"))
+            {
+                if (!string.IsNullOrWhiteSpace(customer.NganhNghe))
+                    SetCellText(cell, customer.NganhNghe);
             }
             else if (label.StartsWith("số tiền vay"))
             {
-                var lines = loans.Where(l => l.SoTienGiaiNgan > 0 || !string.IsNullOrEmpty(l.SoHDTD)).Select(l =>
-                {
-                    var s = D(l.SoTienGiaiNgan);
-                    if (!string.IsNullOrEmpty(l.SoHDTD) && !l.TheoMaKH) s += $" theo HĐTD số {l.SoHDTD}";
-                    if (!string.IsNullOrEmpty(l.NgayKy)) s += $" ngày {l.NgayKy}";
-                    if (!string.IsNullOrEmpty(l.ThoiHan)) s += $". Thời gian vay: {l.ThoiHan}";
-                    return s;
-                }).ToList();
+                // Mẫu: "[…] đồng theo HĐTD số [...] ngày [...] Thời gian vay: …"
+                // Nguồn: số tiền giải ngân (ORIG) tại thời điểm phát vay – số HĐTD – ngày ký
+                var lines = loans
+                    .Where(l => l.SoTienGiaiNgan > 0 || !string.IsNullOrEmpty(l.SoHDTD))
+                    .Select(FormatSoTienVay01)
+                    .Where(s => s.Length > 0)
+                    .ToList();
                 if (lines.Count > 0) SetCellText(cell, string.Join("\n", lines));
             }
             else if (label.StartsWith("mục đích vay"))
@@ -68,8 +83,7 @@ public partial class WordGenerator
                     $"+ Lãi trong hạn: {D(lth)}",
                     $"+ Lãi quá hạn: {D(lqh)}"
                 };
-                if (the > 0)
-                    lines.Add($"- Dư nợ thẻ tín dụng: {D(the)} (nợ gốc {D(customer.TheTinDung_NoGoc)}, lãi phí {D(customer.TheTinDung_LaiPhi)})");
+                lines.AddRange(FormatDongTheTinDung01(customer, D));
                 SetCellText(cell, string.Join("\n", lines));
             }
             else if (label.StartsWith("lãi suất đang áp dụng"))
@@ -117,6 +131,128 @@ public partial class WordGenerator
                 n = n.Replace("dd/mm/yyyy", ngayQH);
             if (n != text) SetParagraphText(para, n);
         }
+
+        // Đồng nhất với mẫu 05/06: bỏ highlight vàng/xanh còn sót trong file mẫu
+        foreach (var h in body.Descendants<Highlight>().ToList())
+            h.Remove();
+    }
+
+    /// <summary>Đọc ngày quá hạn từ Excel (nhiều định dạng ngày).</summary>
+    private static DateTime? ParseNgayQuaHan01(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string[] fmts = { "dd/MM/yyyy", "d/M/yyyy", "dd/M/yyyy", "d/MM/yyyy", "yyyy-MM-dd", "M/d/yyyy" };
+        if (DateTime.TryParseExact(raw.Trim(), fmts, null, System.Globalization.DateTimeStyles.None, out var d))
+            return d;
+        if (DateTime.TryParse(raw.Trim(), System.Globalization.CultureInfo.GetCultureInfo("vi-VN"),
+                System.Globalization.DateTimeStyles.None, out d))
+            return d;
+        return null;
+    }
+
+    /// <summary>
+    /// V/v: "Đề xuất... đối với khách hàng {Ông/Bà Tên (ID) và …} - tại chi nhánh …"
+    /// (tenKH đã format sẵn từ FormatDanhSachKhachHang).
+    /// </summary>
+    private void FillVv01(Body body, CustomerData customer, string tenKH, string chiNhanh)
+    {
+        var ten = string.IsNullOrWhiteSpace(tenKH) ? FormatDanhSachKhachHang(customer) : tenKH.Trim();
+        var cn = Regex.Replace(chiNhanh ?? "", @"^\s*chi\s*nhánh\s*", "", RegexOptions.IgnoreCase).Trim();
+        var noiDung = ten.Length > 0
+            ? $"Đề xuất... đối với khách hàng {ten} - tại chi nhánh {cn}"
+            : $"Đề xuất... đối với khách hàng (ID: {customer.MaKH}) - tại chi nhánh {cn}";
+
+        foreach (var para in body.Descendants<Paragraph>().ToList())
+        {
+            var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
+            if (string.IsNullOrEmpty(text)) continue;
+            if (!text.TrimStart().StartsWith("V/v", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (text.Contains("[Tên nội dung tờ trình]", StringComparison.OrdinalIgnoreCase))
+            {
+                ReplaceKeepRuns(para, "[Tên nội dung tờ trình]", noiDung);
+                return;
+            }
+
+            // Fallback: thay toàn bộ phần sau "V/v:"
+            var n = Regex.Replace(text, @"(V/v\s*:\s*).+$", m => m.Groups[1].Value + noiDung,
+                RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (n != text) SetParagraphText(para, n);
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Một dòng "Số tiền vay": số tiền giải ngân tại thời điểm phát vay theo HĐTD số … ngày … (+ thời gian vay nếu có).
+    /// </summary>
+    private static string FormatSoTienVay01(LoanData l)
+    {
+        if (l.SoTienGiaiNgan <= 0 && string.IsNullOrEmpty(l.SoHDTD)) return "";
+        var s = $"{l.SoTienGiaiNgan:N0} đồng";
+        if (!string.IsNullOrEmpty(l.SoHDTD) && !l.TheoMaKH)
+            s += $" theo HĐTD số {l.SoHDTD}";
+        if (!string.IsNullOrEmpty(l.NgayKy))
+            s += $" ngày {l.NgayKy}";
+        if (!string.IsNullOrEmpty(l.ThoiHan))
+            s += $". Thời gian vay: {l.ThoiHan}";
+        return s;
+    }
+
+    /// <summary>
+    /// Mẫu mới: "- Căn cứ HĐTD..... và các Văn bản sửa đổi bổ sung (nếu có);"
+    /// và tương tự HĐTC. Nhiều HĐTD → chèn thêm dòng căn cứ.
+    /// </summary>
+    private void FillCanCu01(Body body, CustomerData customer)
+    {
+        var loans = GetFillLoans(customer)
+            .Where(l => !string.IsNullOrEmpty(l.SoHDTD) && !l.TheoMaKH)
+            .ToList();
+        var hdtc = (customer.CanCuHDTC ?? "").Trim();
+
+        foreach (var para in body.Descendants<Paragraph>().ToList())
+        {
+            if (para.Ancestors<Table>().Any()) continue;
+            var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
+            if (string.IsNullOrEmpty(text)) continue;
+
+            // Chỉ dòng căn cứ đầu tờ trình: "- Căn cứ HĐTD....." / "- Căn cứ HĐTC....."
+            // (bỏ qua các đoạn "Căn cứ điểm x khoản y…" ở phần đề xuất)
+            var mHdtd = Regex.Match(text, @"^\s*[-–]?\s*Căn cứ\s+HĐTD\s*[.…\-\s]*", RegexOptions.IgnoreCase);
+            var mHdtc = Regex.Match(text, @"^\s*[-–]?\s*Căn cứ\s+HĐTC\s*[.…\-\s]*", RegexOptions.IgnoreCase);
+            if (!mHdtd.Success && !mHdtc.Success) continue;
+
+            if (mHdtd.Success)
+            {
+                if (loans.Count == 0) continue;
+                var first = loans[0];
+                var n = $"- Căn cứ HĐTD số {first.SoHDTD}" +
+                        (string.IsNullOrEmpty(first.NgayKy) ? "" : $" ngày {first.NgayKy}") +
+                        " và các Văn bản sửa đổi bổ sung (nếu có);";
+                SetParagraphText(para, n);
+
+                var parent = para.Parent;
+                if (parent != null && loans.Count > 1)
+                {
+                    var last = para;
+                    for (int i = 1; i < loans.Count; i++)
+                    {
+                        var loan = loans[i];
+                        var clone = (Paragraph)para.CloneNode(true);
+                        SetParagraphText(clone,
+                            $"- Căn cứ HĐTD số {loan.SoHDTD}" +
+                            (string.IsNullOrEmpty(loan.NgayKy) ? "" : $" ngày {loan.NgayKy}") +
+                            " và các Văn bản sửa đổi bổ sung (nếu có);");
+                        parent.InsertAfter(clone, last);
+                        last = clone;
+                    }
+                }
+            }
+            else if (hdtc.Length > 0)
+            {
+                SetParagraphText(para,
+                    $"- Căn cứ HĐTC số {hdtc} và các Văn bản sửa đổi bổ sung (nếu có);");
+            }
+        }
     }
 
     /// <summary>BM-QTXLN.01: STT | TSBĐ | ĐG cấp TD | ĐG hiện nay | Vốn | LTH | LQH | Tổng — dòng "Tổng cộng" đứng trước TS1.</summary>
@@ -156,7 +292,9 @@ public partial class WordGenerator
             SetCellText(c[0], $"TS{i + 1}");
             if (c.Count > 1) SetCellText(c[1], chu.Length > 0 ? $"{ts.MoTa}\nCSH: {chu}" : ts.MoTa ?? "");
             if (c.Count > 2) SetCellText(c[2], FormatMoney(ts.DinhGiaChoVay));
-            if (c.Count > 3) SetCellText(c[3], FormatMoney(ts.DinhGiaGanNhat));
+            // Cột "định giá hiện nay" để trống — CV tự điền
+            if (c.Count > 3) SetCellText(c[3], "");
+            // Vốn / LTH / LQH / Tổng: chỉ dư nợ khoản vay theo TSBĐ (không cộng thẻ tín dụng)
             if (c.Count > 4) SetCellText(c[4], FormatMoney(ts.NghiaVu_NoGoc));
             if (c.Count > 5) SetCellText(c[5], FormatMoney(ts.NghiaVu_LaiTrongHan));
             if (c.Count > 6) SetCellText(c[6], FormatMoney(ts.NghiaVu_LaiQuaHan));
@@ -167,13 +305,16 @@ public partial class WordGenerator
         {
             var c = totalRow.Elements<TableCell>().ToList();
             int off = c.Count >= 8 ? 0 : 8 - c.Count;
-            void Set(int col, decimal v) { if (col - off >= 0 && col - off < c.Count) SetCellText(c[col - off], FormatMoney(v)); }
-            Set(2, tsbds.Sum(t => t.DinhGiaChoVay));
-            Set(3, tsbds.Sum(t => t.DinhGiaGanNhat));
-            Set(4, tsbds.Sum(t => t.NghiaVu_NoGoc));
-            Set(5, tsbds.Sum(t => t.NghiaVu_LaiTrongHan));
-            Set(6, tsbds.Sum(t => t.NghiaVu_LaiQuaHan));
-            Set(7, tsbds.Sum(t => t.NghiaVu_Tong));
+            void Set(int col, string text)
+            {
+                if (col - off >= 0 && col - off < c.Count) SetCellText(c[col - off], text);
+            }
+            Set(2, FormatMoney(tsbds.Sum(t => t.DinhGiaChoVay)));
+            Set(3, ""); // không điền định giá hiện nay
+            Set(4, FormatMoney(tsbds.Sum(t => t.NghiaVu_NoGoc)));
+            Set(5, FormatMoney(tsbds.Sum(t => t.NghiaVu_LaiTrongHan)));
+            Set(6, FormatMoney(tsbds.Sum(t => t.NghiaVu_LaiQuaHan)));
+            Set(7, FormatMoney(tsbds.Sum(t => t.NghiaVu_Tong)));
         }
     }
 }

@@ -74,9 +74,8 @@ public partial class WordGenerator
 
             if (label.StartsWith("tên khách hàng"))
             {
-                var lines = new List<string> { customer.TenKH ?? "" };
+                var lines = new List<string> { FormatDanhSachKhachHang(customer) };
                 if (!string.IsNullOrWhiteSpace(customer.CCCD_MST)) lines.Add($"CCCD/MST: {customer.CCCD_MST}");
-                if (!string.IsNullOrWhiteSpace(customer.VoChong_DDPL)) lines.Add($"Vợ/chồng/Người ĐDPL: {customer.VoChong_DDPL}");
                 SetCellText(cell, string.Join("\n", lines));
             }
             else if (label.StartsWith("mục đích vay"))

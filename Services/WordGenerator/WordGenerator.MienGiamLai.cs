@@ -117,7 +117,8 @@ public partial class WordGenerator
 
                 if (label.Contains("tên kh"))
                 {
-                    SetCellText(cells[1], customer.TenKH ?? "");
+                    // Mẫu 07 bảng đề xuất: tên Title Case, không ông/bà / ID
+                    SetCellText(cells[1], FormatTenKhachHangBangCu(customer));
                     continue;
                 }
 
